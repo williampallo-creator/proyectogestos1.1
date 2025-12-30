@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Control Industrial - Monitoreo de Gestos</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+    <style>
+        body { background: radial-gradient(circle at 50% 50%, #0f172a 0%, #020617 100%); color: #f1f5f9; min-height: 100vh; }
+        .glass { background: rgba(30, 41, 59, 0.5); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.1); }
+    </style>
+</head>
+<body class="p-4 md:p-10">
+
+    <div class="max-w-6xl mx-auto">
+        <header class="flex flex-col md:flex-row justify-between items-center mb-10 gap-4">
+            <div>
+                <h1 class="text-4xl font-extrabold tracking-tighter text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">
+                    SISTEMA DE GESTOS v3
+                </h1>
+                <p class="text-slate-400">Monitorización y Control vía Bluetooth SPP</p>
+            </div>
+            <div id="btStatus" class="px-6 py-2 rounded-full font-bold bg-red-500/20 text-red-400 border border-red-500/50">
+                🔴 Desconectado
+            </div>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 glass p-6 rounded-3xl">
+                <h3 class="text-xl font-bold mb-4 flex items-center gap-2">
+                    📊 Monitorización de Confianza
+                </h3>
+                <div id="mainChart" style="width: 100%; height: 350px;"></div>
+            </div>
+
+            <div class="flex flex-col gap-6">
+                <div class="glass p-6 rounded-3xl">
+                    <h3 class="text-xl font-bold mb-4">Estado del Motor</h3>
+                    <div id="motorIndicator" class="text-5xl font-black text-emerald-500 mb-4">ON</div>
+                    <div class="flex gap-2">
+                        <button onclick="enviarComando('MOTOR_ON')" class="flex-1 bg-emerald-600 hover:bg-emerald-500 py-3 rounded-xl font-bold transition-all">ON</button>
+                        <button onclick="enviarComando('MOTOR_OFF')" class="flex-1 bg-rose-600 hover:bg-rose-500 py-3 rounded-xl font-bold transition-all">OFF</button>
+                    </div>
+                </div>
+
+                <div class="glass p-6 rounded-3xl">
+                    <h3 class="text-xl font-bold mb-4 text-blue-400">Actuador Lubricación</h3>
+                    <button onclick="enviarComando('LUB_ON')" class="w-full bg-blue-600 hover:bg-blue-500 py-4 rounded-xl font-bold transition-all flex items-center justify-center gap-2">
+                        💧 Activar Lubricante
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <footer class="mt-12 flex flex-col items-center gap-4">
+            <button id="btnConnect" class="bg-blue-600 hover:bg-blue-500 text-white px-10 py-4 rounded-2xl font-black text-xl shadow-2xl shadow-blue-500/20 transition-all transform hover:scale-105">
+                VINCULAR BLUETOOTH
+            </button>
+            <button id="btnDisconnect" class="hidden text-slate-500 underline decoration-dotted">Desvincular dispositivo</button>
+        </footer>
+    </div>
+
+    <script>
+        let port, reader, writer;
+        const chart = echarts.init(document.getElementById('mainChart'));
+        let historyG1 = [], historyG2 = [], timeline = [];
+
+        // Configuración ECharts
+        const chartOption = {
+            grid: { top: 30, right: 20, bottom: 40, left: 40 },
+            xAxis: { type: 'category', data: timeline, axisLine: { lineStyle: { color: '#475569' } } },
+            yAxis: { type: 'value', max: 100, splitLine: { lineStyle: { color: '#1e293b' } } },
+            series: [
+                { name: 'Gesto 1', type: 'line', data: historyG1, smooth: true, color: '#fb7185', areaStyle: { opacity: 0.1 } },
+                { name: 'Gesto 2', type: 'line', data: historyG2, smooth: true, color: '#60a5fa', areaStyle: { opacity: 0.1 } }
+            ]
+        };
+        chart.setOption(chartOption);
+
+        // Lógica de Conexión (Web Serial / Bluetooth)
+        document.getElementById('btnConnect').addEventListener('click', async () => {
+            try {
+                port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 115200 });
+                
+                document.getElementById('btStatus').innerText = "🟢 Conectado";
+                document.getElementById('btStatus').classList.replace('text-red-400', 'text-emerald-400');
+                document.getElementById('btnConnect').classList.add('hidden');
+                document.getElementById('btnDisconnect').classList.remove('hidden');
+
+                leerDatos();
+            } catch (err) {
+                console.error("Error de conexión:", err);
+            }
+        });
+
+        // Función para enviar comandos al ESP32
+        async function enviarComando(cmd) {
+            if (port && port.writable) {
+                const writer = port.writable.getWriter();
+                await writer.write(new TextEncoder().encode(cmd + "\n"));
+                writer.releaseLock();
+                
+                if(cmd === 'MOTOR_ON') document.getElementById('motorIndicator').innerText = "ON";
+                if(cmd === 'MOTOR_OFF') document.getElementById('motorIndicator').innerText = "OFF";
+            }
+        }
+
+        // Función para leer y procesar datos del ESP32
+        async function leerDatos() {
+            const textDecoder = new TextDecoderStream();
+            port.readable.pipeTo(textDecoder.writable);
+            reader = textDecoder.readable.getReader();
+
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value) {
+                    procesarMensaje(value);
+                }
+            }
+        }
+
+        function procesarMensaje(msg) {
+            // 1. Procesar Monitoreo G1:xx.x,G2:xx.x
+            if (msg.includes("G1:") && msg.includes("G2:")) {
+                const g1 = parseFloat(msg.split("G1:")[1].split(",")[0]);
+                const g2 = parseFloat(msg.split("G2:")[1]);
+                actualizarGrafica(g1, g2);
+            }
+
+            // 2. Procesar Eventos y Preguntas
+            if (msg.includes("EVENTO:")) {
+                document.getElementById('motorIndicator').innerText = "OFF";
+                const evento = msg.split(":")[1];
+                
+                // Si es Gesto 2 (30%), preguntamos por lubricación primero
+                if(evento.includes("G2_LUBRICA")) {
+                    lanzarAlertaLubricacion();
+                } else {
+                    lanzarAlertaMotor("Falla Crítica detectada");
+                }
+            }
+        }
+
+        function actualizarGrafica(g1, g2) {
+            const now = new Date().toLocaleTimeString().slice(-5);
+            if (historyG1.length > 20) {
+                historyG1.shift(); historyG2.shift(); timeline.shift();
+            }
+            historyG1.push(g1); historyG2.push(g2); timeline.push(now);
+            chart.setOption({ xAxis: { data: timeline }, series: [{ data: historyG1 }, { data: historyG2 }] });
+        }
+
+        function lanzarAlertaMotor(txt) {
+            Swal.fire({
+                title: '⚠️ ' + txt,
+                text: 'El motor se ha detenido. ¿Desea reactivarlo?',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonColor: '#10b981',
+                cancelButtonColor: '#e11d48',
+                confirmButtonText: 'SÍ, ACTIVAR',
+                cancelButtonText: 'NO, MANTENER OFF'
+            }).then((result) => {
+                if (result.isConfirmed) enviarComando('MOTOR_ON');
+            });
+        }
+
+        function lanzarAlertaLubricacion() {
+            Swal.fire({
+                title: ' MANTENIMIENTO REQUERIDO',
+                text: '¿Desea activar el actuador de lubricación?',
+                showDenyButton: true,
+                confirmButtonText: 'SÍ, LUBRICAR',
+                denyButtonText: 'NO',
+            }).then((result) => {
+                if (result.isConfirmed) {
+                    enviarComando('LUB_ON');
+                    setTimeout(() => lanzarAlertaMotor("Mantenimiento listo"), 2000);
+                } else {
+                    lanzarAlertaMotor("Mantenimiento omitido");
+                }
+            });
+        }
+
+        document.getElementById('btnDisconnect').addEventListener('click', () => location.reload());
+    </script>
+</body>
+</html>
